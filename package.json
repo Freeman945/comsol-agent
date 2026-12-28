@@ -5,6 +5,9 @@
   "type": "module",
   "description": "COMSOL Multiphysics automation tools for DeepSeek Harness (COMSOL 自动仿真助手)",
   "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
@@ -13,7 +16,7 @@
   "files": [
     "index.js",
     "lib",
-    "java",
+    "java/ComsolBridge.java",
     "locale",
     "icon.svg",
     "cordis.patch.yml",
@@ -28,9 +31,16 @@
     "scripts"
   ],
   "scripts": {
-    "test": "node --test test/unit.test.mjs",
+    "test": "node --test test/unit.test.mjs test/compatibility.test.mjs",
+    "test:unit": "node --test test/unit.test.mjs",
+    "test:compat": "node --test test/compatibility.test.mjs",
     "test:integration": "node --test test/integration.test.mjs",
-    "selftest": "node scripts/selftest.mjs"
+    "test:integration:extended": "node --test test/integration.extended.test.mjs",
+    "selftest": "node scripts/selftest.mjs",
+    "test:jobs": "node scripts/test_jobs.mjs",
+    "test:sweep": "node scripts/test_sweep_log.mjs",
+    "demo": "node examples/run_demo.mjs",
+    "demo:env": "node examples/run_demo.mjs --env-only"
   },
   "dsh": {
     "bundle": {

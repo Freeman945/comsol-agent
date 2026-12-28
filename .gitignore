@@ -1,7 +1,34 @@
+# Dependencies & build outputs
 node_modules/
 java/build/
+.driver/
+coverage/
+*.tgz
+
+# Local runtime workspaces & temp outputs
+comsol-agent-workspace/
+selftest-workspace/
+tmp/
+.tmp/
+
+# Secrets, environment files & COMSOL license files
+.env
+.env.*
+*.key
+*.pem
+license.dat
+licenseinfo.ini
+
+# COMSOL temporary & backup files
+*.mph.bak
+*.mphphb
+*.mph~
+
+# Logs (preserve historical sanitized test logs)
 *.log
 !test-logs/*.log
+
+# OS & editor files
 .DS_Store
 Thumbs.db
 .idea/

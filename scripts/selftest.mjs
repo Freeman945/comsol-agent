@@ -1,9 +1,11 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { createPlugin } from '../lib/plugin.js'
 
-const workspaceRoot = process.env.COMSOL_AGENT_TEST_WORKSPACE ?? 'D:/comsol-p/selftest-workspace'
-const comsolHome = process.env.COMSOL_HOME ?? 'D:/COMSOL62/Multiphysics'
+const workspaceRoot =
+  process.env.COMSOL_AGENT_TEST_WORKSPACE ?? path.join(os.tmpdir(), 'comsol-agent-selftest')
+const comsolHome = process.env.COMSOL_HOME || undefined
 
 const plugin = createPlugin(null, {
   workspaceRoot,

@@ -81,7 +81,7 @@ public class ComsolBridge {
         System.err.println("Cannot write result file: " + t);
       }
       System.out.flush();
-      System.exit(0);
+      System.exit(RESULT.path("ok").asBoolean(false) ? 0 : 1);
     }
   }
 
@@ -167,7 +167,8 @@ public class ComsolBridge {
           "outputPath equals modelPath; overwriting the original model is not allowed");
     }
     Model m = loadModel(job);
-    ArrayNode applied = applyParams(m, job.path("params"), true);
+    boolean allowNewParams = job.path("allowNewParams").asBoolean(false);
+    ArrayNode applied = applyParams(m, job.path("params"), !allowNewParams);
     ensureParent(outputPath);
     m.save(outputPath);
     RESULT.put("outputPath", outputPath);
@@ -393,7 +394,7 @@ public class ComsolBridge {
     JsonNode p = job.path("templateParams");
     Model m = ModelUtil.create(ModelUtil.uniquetag("CoaxConicalGap"));
     m.modelNode().create("comp1");
-    setDefaultParams(m, p);
+    setDefaultParams(m, p, true);
     GeomSequence g = m.geom().create("geom1", 2);
     g.axisymmetric(true);
     g.lengthUnit("mm");
@@ -455,7 +456,7 @@ public class ComsolBridge {
     JsonNode p = job.path("templateParams");
     Model m = ModelUtil.create(ModelUtil.uniquetag("RfCoaxAir"));
     m.modelNode().create("comp1");
-    setDefaultParams(m, p);
+    setDefaultParams(m, p, false);
     GeomSequence g = m.geom().create("geom1", 2);
     g.axisymmetric(true);
     g.lengthUnit("mm");
@@ -673,23 +674,58 @@ public class ComsolBridge {
     for (int i = 0; i < names.length; i++) {
       m.param().evaluate(m.param().get(names[i]));
     }
+    double av = evalParam(m, "a");
+    double bv = evalParam(m, "b");
     double Lv = evalParam(m, "L");
     double slotL = evalParam(m, "slot_l");
     double slotW = evalParam(m, "slot_w");
+    double tm = evalParam(m, "t_m");
+    double tq = evalParam(m, "t_q");
     double quartzW = evalParam(m, "quartz_w");
     double quartzL = evalParam(m, "quartz_l");
+    double quartzEr = evalParam(m, "quartz_er");
+    double outH = evalParam(m, "outer_h");
+    double outX = evalParam(m, "outer_x");
+    double marginV = evalParam(m, "margin");
     double offset = evalParam(m, "slot_offset");
     double ridgeH = evalParam(m, "ridge_h");
+    double ridgeW = evalParam(m, "ridge_w");
     double ridgeL = evalParam(m, "ridge_l");
-    double bv = evalParam(m, "b");
+    double freqV = evalParam(m, "freq");
+    double pinV = evalParam(m, "P_in");
+    if (av <= 0 || bv <= 0 || Lv <= 0) {
+      throw new BridgeException("INVALID_GEOMETRY_PARAM", "Waveguide dimensions a, b, L must be positive");
+    }
+    if (freqV <= 0 || pinV <= 0) {
+      throw new BridgeException("INVALID_GEOMETRY_PARAM", "freq and P_in must be positive");
+    }
+    if (slotL <= 0 || slotW <= 0) {
+      throw new BridgeException("INVALID_SLOT", "slot_l and slot_w must be positive");
+    }
     if (slotL > Lv) throw new BridgeException("INVALID_SLOT", "slot_l must not exceed L");
+    if (tm <= 0 || tq <= 0 || quartzEr <= 0) {
+      throw new BridgeException("INVALID_QUARTZ", "t_m, t_q, and quartz_er must be positive");
+    }
     if (quartzL < slotL) throw new BridgeException("INVALID_QUARTZ", "quartz_l must be >= slot_l");
     if (quartzW < slotW) throw new BridgeException("INVALID_QUARTZ", "quartz_w must be >= slot_w");
-    if (Math.abs(offset) + quartzW / 2 > evalParam(m, "a") / 2 + 1e-9) {
+    if (Math.abs(offset) + quartzW / 2 > av / 2 + 1e-9) {
       throw new BridgeException("INVALID_SLOT_OFFSET", "slot_offset + quartz_w/2 exceeds the broad wall");
     }
-    if (ridgeH >= bv) throw new BridgeException("INVALID_RIDGE", "ridge_h must be smaller than b");
-    if (ridgeH > 0 && ridgeL > Lv) throw new BridgeException("INVALID_RIDGE", "ridge_l must not exceed L");
+    if (outH <= tq) {
+      throw new BridgeException("INVALID_GEOMETRY_PARAM", "outer_h must be greater than quartz thickness t_q");
+    }
+    if (outX < 2 * Math.abs(offset) + quartzW) {
+      throw new BridgeException("INVALID_GEOMETRY_PARAM", "outer_x must cover the quartz window width and slot_offset");
+    }
+    if (marginV <= 0) {
+      throw new BridgeException("INVALID_GEOMETRY_PARAM", "margin must be positive");
+    }
+    if (ridgeH < 0 || ridgeH >= bv) {
+      throw new BridgeException("INVALID_RIDGE", "ridge_h must satisfy 0 <= ridge_h < b");
+    }
+    if (ridgeH > 0 && (ridgeW <= 0 || ridgeL <= 0 || ridgeL > Lv)) {
+      throw new BridgeException("INVALID_RIDGE", "When ridge_h > 0, ridge_w and ridge_l must be positive and ridge_l <= L");
+    }
   }
 
   static double[][] domainBoxes(GeomSequence g) {
@@ -765,7 +801,7 @@ public class ComsolBridge {
     return a;
   }
 
-  static void setDefaultParams(Model m, JsonNode p) throws Exception {
+  static void setDefaultParams(Model m, JsonNode p, boolean isConical) throws Exception {
     setParamDefault(m, p, "r_in", "4.35");
     setParamDefault(m, p, "r_out", "10");
     setParamDefault(m, p, "z_feed", "20");
@@ -778,6 +814,31 @@ public class ComsolBridge {
     String[] names = {"r_in", "r_out", "z_feed", "z_tip", "r_tip_in", "r_tip_out", "freq", "P_in"};
     for (int i = 0; i < names.length; i++) {
       m.param().evaluate(m.param().get(names[i]));
+    }
+    double rIn = evalParam(m, "r_in");
+    double rOut = evalParam(m, "r_out");
+    double zFeed = evalParam(m, "z_feed");
+    double freq = evalParam(m, "freq");
+    double pin = evalParam(m, "P_in");
+    if (rIn <= 0 || rOut <= rIn) {
+      throw new BridgeException("INVALID_GEOMETRY_PARAM", "Coaxial radii must satisfy 0 < r_in < r_out");
+    }
+    if (zFeed <= 0) {
+      throw new BridgeException("INVALID_GEOMETRY_PARAM", "z_feed must be positive");
+    }
+    if (freq <= 0 || pin <= 0) {
+      throw new BridgeException("INVALID_GEOMETRY_PARAM", "freq and P_in must be positive");
+    }
+    if (isConical) {
+      double zTip = evalParam(m, "z_tip");
+      double rTipIn = evalParam(m, "r_tip_in");
+      double rTipOut = evalParam(m, "r_tip_out");
+      if (zTip <= zFeed) {
+        throw new BridgeException("INVALID_GEOMETRY_PARAM", "z_tip must be greater than z_feed");
+      }
+      if (rTipIn < 0 || rTipOut <= rTipIn) {
+        throw new BridgeException("INVALID_GEOMETRY_PARAM", "Conical tip radii must satisfy 0 <= r_tip_in < r_tip_out");
+      }
     }
   }
 
@@ -855,7 +916,7 @@ public class ComsolBridge {
 
     double[][] coords = null;
     if (interpolate) {
-      coords = readCoords(req, kind);
+      coords = readCoords(req, kind, dim);
       row.set("coordinates", matrixJson(coords));
     }
 
@@ -875,13 +936,18 @@ public class ComsolBridge {
           nf.set("coorderr", "off");
           nf.set("coord", coords);
           double[][][] data = nf.getData();
-          double[][][] imag = nf.getImagData();
+          double[][][] imag = null;
+          try { imag = nf.getImagData(); } catch (Throwable t) { }
           ArrayNode realRows = v.putArray("real");
           ArrayNode imagRows = v.putArray("imag");
           int nSol = data.length > 0 ? data[0].length : 0;
           for (int s = 0; s < nSol; s++) {
-            realRows.add(doubleArray(data[0][s]));
-            imagRows.add(doubleArray(imag.length > 0 ? imag[0][s] : new double[data[0][s].length]));
+            double[] realRow = data[0][s];
+            double[] imagRow = (imag != null && imag.length > 0 && imag[0] != null && imag[0].length > s)
+                ? imag[0][s]
+                : new double[realRow.length];
+            realRows.add(doubleArray(realRow));
+            imagRows.add(doubleArray(imagRow));
           }
         } else {
           if ("volume_integral".equals(kind) && dim == 2 && axisym) {
@@ -892,7 +958,8 @@ public class ComsolBridge {
           }
           applySelection(nf, req.path("selection"));
           double[][] real = nf.getReal();
-          double[][] imag = nf.getImag();
+          double[][] imag = null;
+          try { imag = nf.getImag(); } catch (Throwable t) { }
           ArrayNode realRows = v.putArray("real");
           ArrayNode imagRows = v.putArray("imag");
           for (int s = 0; s < real.length; s++) {
@@ -900,7 +967,7 @@ public class ComsolBridge {
             rr.add(numberOrNull(real[s].length > 0 ? real[s][0] : Double.NaN));
             realRows.add(rr);
             ArrayNode ir = OM.createArrayNode();
-            ir.add(numberOrNull(imag.length > s && imag[s].length > 0 ? imag[s][0] : 0.0));
+            ir.add(numberOrNull(imag != null && imag.length > s && imag[s] != null && imag[s].length > 0 ? imag[s][0] : 0.0));
             imagRows.add(ir);
           }
         }
@@ -959,14 +1026,39 @@ public class ComsolBridge {
     throw new BridgeException("UNSUPPORTED_GEOMETRY", "Unsupported geometry dimension: " + dim);
   }
 
-  static double[][] readCoords(JsonNode req, String kind) {
+  static double[][] readCoords(JsonNode req, String kind, int expectedDim) {
     JsonNode c = req.path("coordinates");
     if (c.isArray() && c.size() > 0) {
-      double[][] out = new double[c.size()][];
-      for (int i = 0; i < c.size(); i++) {
+      int n = c.size();
+      JsonNode first = c.get(0);
+      if (!first.isArray() || first.size() == 0) {
+        throw new BridgeException("INVALID_COORDINATES", "Each coordinate entry must be a non-empty numeric array");
+      }
+      int d = first.size();
+      if (expectedDim > 0 && d != expectedDim) {
+        throw new BridgeException("INVALID_COORDINATES",
+            "Coordinate dimension (" + d + ") does not match model geometry space dimension (" + expectedDim + ")");
+      }
+      // COMSOL Interp expects coord[axis][pointIndex] (D x N), while JSON passes N points of length D.
+      double[][] out = new double[d][n];
+      for (int i = 0; i < n; i++) {
         JsonNode p = c.get(i);
-        out[i] = new double[p.size()];
-        for (int j = 0; j < p.size(); j++) out[i][j] = p.get(j).asDouble();
+        if (!p.isArray() || p.size() != d) {
+          throw new BridgeException("INVALID_COORDINATES",
+              "All coordinate points must have the same dimension (" + d + "); mismatch at index " + i);
+        }
+        for (int j = 0; j < d; j++) {
+          if (!p.get(j).isNumber()) {
+            throw new BridgeException("INVALID_COORDINATES",
+                "Coordinate value at [" + i + "][" + j + "] must be numeric");
+          }
+          double val = p.get(j).asDouble();
+          if (Double.isNaN(val) || Double.isInfinite(val)) {
+            throw new BridgeException("INVALID_COORDINATES",
+                "Coordinate value at [" + i + "][" + j + "] must be finite");
+          }
+          out[j][i] = val;
+        }
       }
       return out;
     }
@@ -974,14 +1066,24 @@ public class ComsolBridge {
       JsonNode start = req.path("start");
       JsonNode end = req.path("end");
       int n = Math.max(2, req.path("points").asInt(50));
-      if (!start.isArray() || !end.isArray()) {
-        throw new BridgeException("BAD_REQUEST", "line evaluation needs start and end coordinate arrays");
+      if (!start.isArray() || !end.isArray() || start.size() == 0 || start.size() != end.size()) {
+        throw new BridgeException("INVALID_COORDINATES", "line evaluation needs equal-length start and end coordinate arrays");
       }
       int d = start.size();
+      if (expectedDim > 0 && d != expectedDim) {
+        throw new BridgeException("INVALID_COORDINATES",
+            "Line coordinate dimension (" + d + ") does not match model geometry space dimension (" + expectedDim + ")");
+      }
       double[][] pts = new double[d][n];
       for (int j = 0; j < d; j++) {
+        if (!start.get(j).isNumber() || !end.get(j).isNumber()) {
+          throw new BridgeException("INVALID_COORDINATES", "Line start/end coordinates must be numeric");
+        }
         double a = start.get(j).asDouble();
         double b = end.get(j).asDouble();
+        if (Double.isNaN(a) || Double.isInfinite(a) || Double.isNaN(b) || Double.isInfinite(b)) {
+          throw new BridgeException("INVALID_COORDINATES", "Line start/end coordinates must be finite");
+        }
         for (int i = 0; i < n; i++) pts[j][i] = a + (b - a) * i / (n - 1.0);
       }
       return pts;
@@ -1025,6 +1127,7 @@ public class ComsolBridge {
       }
     }
 
+    String dataset = text(item, "dataset");
     List<String> okExprs = new ArrayList<String>();
     List<String> okCols = new ArrayList<String>();
     List<double[][]> okValues = new ArrayList<double[][]>();
@@ -1034,6 +1137,7 @@ public class ComsolBridge {
       try {
         NumericalFeature nf = m.result().numerical().create(tag("sparam"), "Global");
         nf.set("expr", new String[]{exprs.get(e)});
+        if (dataset != null) safeSet(nf, "data", dataset);
         double[][][] c = nf.getComplex();
         int r = c[0].length;
         double[][] vals = new double[r][2];
@@ -1069,10 +1173,10 @@ public class ComsolBridge {
         double[][] vals = okValues.get(e);
         double re = s < vals.length ? vals[s][0] : Double.NaN;
         double im = s < vals.length ? vals[s][1] : Double.NaN;
-        r[e + 1] = formatDouble(re) + "+" + formatDouble(im) + "j";
+        r[e + 1] = formatComplex(re, im);
         double mag = Math.hypot(re, im);
         r[1 + okCols.size() + 2 * e] = formatDouble(mag);
-        r[2 + okCols.size() + 2 * e] = formatDouble(20.0 * Math.log10(Math.max(mag, 1e-30)));
+        r[2 + okCols.size() + 2 * e] = Double.isNaN(mag) ? "" : formatDouble(20.0 * Math.log10(Math.max(mag, 1e-30)));
       }
       data.add(r);
     }
@@ -1080,8 +1184,8 @@ public class ComsolBridge {
     row.put("path", out.getAbsolutePath());
     row.put("rows", rows);
     row.set("columns", OM.valueToTree(header));
-    row.put("ports", OM.valueToTree(portNames));
-    row.put("expressions", OM.valueToTree(okExprs));
+    row.set("ports", OM.valueToTree(portNames));
+    row.set("expressions", OM.valueToTree(okExprs));
     if (skipped.size() > 0) row.set("skippedExpressions", skipped);
   }
 
@@ -1097,8 +1201,11 @@ public class ComsolBridge {
     for (int i = 0; i < arr.length; i++) arr[i] = exprs.get(i).asText();
     NumericalFeature nf = m.result().numerical().create(tag("table"), "Global");
     nf.set("expr", arr);
+    String dataset = text(item, "dataset");
+    if (dataset != null) safeSet(nf, "data", dataset);
     double[][] real = nf.getReal();
-    double[][] imag = nf.getImag();
+    double[][] imag = null;
+    try { imag = nf.getImag(); } catch (Throwable t) { }
     List<String> header = new ArrayList<String>();
     header.add("solution_index");
     for (int i = 0; i < arr.length; i++) {
@@ -1110,8 +1217,10 @@ public class ComsolBridge {
       String[] r = new String[header.size()];
       r[0] = String.valueOf(s + 1);
       for (int e = 0; e < arr.length; e++) {
-        r[1 + 2 * e] = formatDouble(real[s][e]);
-        r[2 + 2 * e] = formatDouble(imag[s][e]);
+        double rv = e < real[s].length ? real[s][e] : Double.NaN;
+        double iv = (imag != null && s < imag.length && e < imag[s].length) ? imag[s][e] : 0.0;
+        r[1 + 2 * e] = formatDouble(rv);
+        r[2 + 2 * e] = Double.isNaN(rv) ? "" : formatDouble(iv);
       }
       data.add(r);
     }
@@ -1131,7 +1240,7 @@ public class ComsolBridge {
     if (!exprs.isArray() || exprs.size() == 0) throw new BridgeException("BAD_REQUEST", "exprs required");
     String[] arr = new String[exprs.size()];
     for (int i = 0; i < arr.length; i++) arr[i] = exprs.get(i).asText();
-    double[][] coords = readCoords(item, "point");
+    double[][] coords = readCoords(item, "point", geometryDim(m));
     NumericalFeature nf = m.result().numerical().create(tag("samples"), "Interp");
     nf.set("expr", arr);
     String dataset = text(item, "dataset");
@@ -1139,7 +1248,8 @@ public class ComsolBridge {
     nf.set("coorderr", "off");
     nf.set("coord", coords);
     double[][][] data = nf.getData();
-    double[][][] imag = nf.getImagData();
+    double[][][] imag = null;
+    try { imag = nf.getImagData(); } catch (Throwable t) { }
     List<String> header = new ArrayList<String>();
     for (int i = 0; i < coords.length; i++) header.add("c" + i);
     for (int e = 0; e < arr.length; e++) {
@@ -1152,8 +1262,12 @@ public class ComsolBridge {
       String[] r = new String[header.size()];
       for (int i = 0; i < coords.length; i++) r[i] = formatDouble(coords[i][p]);
       for (int e = 0; e < arr.length; e++) {
-        r[coords.length + 2 * e] = formatDouble(data[e].length > 0 ? data[e][0][p] : Double.NaN);
-        r[coords.length + 2 * e + 1] = formatDouble(imag[e].length > 0 ? imag[e][0][p] : Double.NaN);
+        double rv = (data != null && e < data.length && data[e].length > 0 && p < data[e][0].length)
+            ? data[e][0][p] : Double.NaN;
+        double iv = (imag != null && e < imag.length && imag[e] != null && imag[e].length > 0 && imag[e][0] != null && p < imag[e][0].length)
+            ? imag[e][0][p] : 0.0;
+        r[coords.length + 2 * e] = formatDouble(rv);
+        r[coords.length + 2 * e + 1] = Double.isNaN(rv) ? "" : formatDouble(iv);
       }
       rows.add(r);
     }
@@ -1176,9 +1290,10 @@ public class ComsolBridge {
     File out = new File(dir, file);
     ensureParent(out.getAbsolutePath());
     JsonNode exprs = item.path("exprs");
+    if (!exprs.isArray() || exprs.size() == 0) throw new BridgeException("BAD_REQUEST", "exprs required");
     String[] arr = new String[exprs.size()];
     for (int i = 0; i < arr.length; i++) arr[i] = exprs.get(i).asText();
-    double[][] coords = readCoords(item, "line");
+    double[][] coords = readCoords(item, "line", geometryDim(m));
     NumericalFeature nf = m.result().numerical().create(tag("line"), "Interp");
     nf.set("expr", arr);
     String dataset = text(item, "dataset");
@@ -1186,7 +1301,8 @@ public class ComsolBridge {
     nf.set("coorderr", "off");
     nf.set("coord", coords);
     double[][][] data = nf.getData();
-    double[][][] imag = nf.getImagData();
+    double[][][] imag = null;
+    try { imag = nf.getImagData(); } catch (Throwable t) { }
     List<String> header = new ArrayList<String>();
     for (int i = 0; i < coords.length; i++) header.add("c" + i);
     for (int e = 0; e < arr.length; e++) {
@@ -1199,8 +1315,12 @@ public class ComsolBridge {
       String[] r = new String[header.size()];
       for (int i = 0; i < coords.length; i++) r[i] = formatDouble(coords[i][p]);
       for (int e = 0; e < arr.length; e++) {
-        r[coords.length + 2 * e] = formatDouble(data[e].length > 0 ? data[e][0][p] : Double.NaN);
-        r[coords.length + 2 * e + 1] = formatDouble(imag[e].length > 0 ? imag[e][0][p] : Double.NaN);
+        double rv = (data != null && e < data.length && data[e].length > 0 && p < data[e][0].length)
+            ? data[e][0][p] : Double.NaN;
+        double iv = (imag != null && e < imag.length && imag[e] != null && imag[e].length > 0 && imag[e][0] != null && p < imag[e][0].length)
+            ? imag[e][0][p] : 0.0;
+        r[coords.length + 2 * e] = formatDouble(rv);
+        r[coords.length + 2 * e + 1] = Double.isNaN(rv) ? "" : formatDouble(iv);
       }
       rows.add(r);
     }
@@ -1216,12 +1336,19 @@ public class ComsolBridge {
     String filename = text(item, "filename");
     if (filename == null) filename = "field.png";
     String title = text(item, "title");
+    String dataset = text(item, "dataset");
     File out = new File(dir, filename);
     ensureParent(out.getAbsolutePath());
     int dim = geometryDim(m);
     String pgType = dim == 3 ? "PlotGroup3D" : "PlotGroup2D";
     String pgTag = tag("pg");
     ResultFeature pg = m.result().create(pgTag, pgType);
+    if (dataset != null) {
+      try { pg.set("data", dataset); } catch (Throwable t) { }
+    }
+    if (title != null) {
+      try { pg.label(title); } catch (Throwable t) { }
+    }
     ResultFeature surf = pg.create(tag("surf"), "Surface");
     surf.set("expr", expr);
     pg.run();
@@ -1230,9 +1357,13 @@ public class ComsolBridge {
     img.set("imagetype", "png");
     img.set("pngfilename", out.getAbsolutePath());
     if (title != null) {
-      try { img.set("title2d", title); } catch (Throwable t) { }
+      try { img.set(dim == 3 ? "title3d" : "title2d", title); } catch (Throwable t) { }
     }
     img.run();
+    if (!out.exists() || out.length() == 0) {
+      throw new BridgeException("IMAGE_EXPORT_FAILED",
+          "COMSOL did not produce a non-empty PNG image at: " + out.getAbsolutePath());
+    }
     row.put("path", out.getAbsolutePath());
     row.put("exists", out.exists());
     row.put("sizeBytes", out.length());
@@ -1265,20 +1396,26 @@ public class ComsolBridge {
     header.add("solution_index");
     header.add("real");
     header.add("imag");
+    header.add("unit");
     List<String[]> data = new ArrayList<String[]>();
     for (int e = 0; e < values.size(); e++) {
       JsonNode v = values.get(e);
       JsonNode real = v.path("real");
       JsonNode imag = v.path("imag");
+      String unit = v.path("unit").asText("");
       for (int s = 0; s < real.size(); s++) {
         JsonNode rowVals = real.get(s);
+        JsonNode imagVals = s < imag.size() ? imag.get(s) : null;
         for (int k = 0; k < rowVals.size(); k++) {
-          String[] r = new String[5];
+          JsonNode rv = rowVals.get(k);
+          JsonNode iv = (imagVals != null && k < imagVals.size()) ? imagVals.get(k) : null;
+          String[] r = new String[6];
           r[0] = v.path("expr").asText();
           r[1] = evalKind;
           r[2] = String.valueOf(s + 1);
-          r[3] = formatDouble(rowVals.get(k).asDouble());
-          r[4] = formatDouble(imag.get(s).get(k).asDouble());
+          r[3] = (rv == null || rv.isNull()) ? "" : formatDouble(rv.asDouble());
+          r[4] = (iv == null || iv.isNull()) ? "" : formatDouble(iv.asDouble());
+          r[5] = unit;
           data.add(r);
         }
       }
@@ -1286,6 +1423,7 @@ public class ComsolBridge {
     writeCsv(out, header, data);
     row.put("path", out.getAbsolutePath());
     row.put("rows", data.size());
+    row.set("columns", OM.valueToTree(header));
     row.set("evaluation", evalRow);
   }
 
@@ -1370,6 +1508,18 @@ public class ComsolBridge {
           String pfl = cleanLabel(p.feature(fts[j]).label());
           if (pfl != null) fo.put("label", pfl);
         }
+      }
+    } catch (Throwable t) { }
+
+    ArrayNode multiphysics = s.putArray("multiphysics");
+    try {
+      String[] tags = m.multiphysics().tags();
+      for (int i = 0; i < tags.length; i++) {
+        ObjectNode o = multiphysics.addObject();
+        o.put("tag", tags[i]);
+        try { o.put("type", m.multiphysics(tags[i]).getType()); } catch (Throwable t) { }
+        String mpl = cleanLabel(m.multiphysics(tags[i]).label());
+        if (mpl != null) o.put("label", mpl);
       }
     } catch (Throwable t) { }
 
@@ -1582,6 +1732,14 @@ public class ComsolBridge {
     if (Double.isNaN(v)) return "";
     if (Double.isInfinite(v)) return v > 0 ? "Infinity" : "-Infinity";
     return String.format(Locale.ROOT, "%.12g", v);
+  }
+
+  static String formatComplex(double re, double im) {
+    if (Double.isNaN(re) && Double.isNaN(im)) return "";
+    String reStr = formatDouble(re);
+    if (Double.isNaN(im)) return reStr;
+    String imStr = formatDouble(im);
+    return im < 0 ? (reStr + imStr + "j") : (reStr + "+" + imStr + "j");
   }
 
   static JsonNode numberOrNull(double v) {

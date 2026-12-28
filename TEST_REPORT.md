@@ -1,13 +1,110 @@
 # COMSOL 自动仿真助手 — 实际测试报告
 
+> 本报告严格区分**本次实测（2026-12-28）**与**历史验收记录（2026-10-19）**，只记录实际执行过的测试与真实结果；未重跑或未具备条件的项目均明确标注原因。  
+> 为保护隐私，报告中的本机用户名、主机名与本地项目路径均已脱敏为占位符（`C:\Users\<user>`、`path\to\comsol-agent`）。随仓库保留的历史日志位于 [test-logs](test-logs/)。
+
+---
+
+## 本次实测记录（2026-12-28，Asia/Shanghai）
+
+### 本机环境与资源限制
+
+- **操作系统 / 架构**：Windows `10.0.26300` x64（`win32/x64`）
+- **CPU / 内存 / 磁盘**：Intel Core i7-14650HX（24 线程）、总内存 **15.78 GB**（测试期间空闲内存约 **3.37–4.13 GB**）、D 盘可用 164.7 GB
+- **Node.js**：`v24.16.0`
+- **COMSOL**：自动探测本机合法安装 `COMSOL Multiphysics 6.2.0.290`（自带 Java `11.0.20`），`compatibility.status = verified`，单机本地许可
+- **插件版本**：`@local/comsol-agent@1.0.0`（缺陷修复与加固版本）
+- **客观条件约束**：本机仅安装了 COMSOL `6.2.0.290`（无 6.0/6.1/6.3/6.4+、无 Linux/macOS 环境），且主机可用物理内存仅 3.4–4.1 GB，因此更密 3D 网格（`hauto=2/1`、50 万–百万+ DOFs）、多小时大批量扫描、集群与 Plasma/CFD 等专用模块均列入 [可复现测试计划](docs/TEST_PLAN.md)，未宣称通过。
+
+### 本次执行结果总览
+
+| 测试项 | 命令 | 状态 | 实测结果 | 覆盖内容与诚实边界 |
+|---|---|---|---|---|
+| 单元测试 | `node --test test/unit.test.mjs` | **已执行并通过** | **18/18 通过**（2.0 s） | 不依赖许可；配置校验、路径安全、流式 UTF-8、超时/取消、串行队列、日志分析、工具参数校验 |
+| 离线兼容测试 | `node --test test/compatibility.test.mjs` | **已执行并通过** | **5/5 通过**（0.6 s） | **仅离线目录夹具测试**：验证 5.6–6.4 版本排序与兼容分级、环境变量优先级、Windows/Linux/macOS 路径布局及 `javac` 回退，**不代表已在其他版本或 Linux/macOS 上实际运行 COMSOL** |
+| 核心真实 COMSOL 集成测试 | `$env:COMSOL_AGENT_INTEGRATION='1'; node --test test/integration.test.mjs` | **已执行并通过** | **1/1 通过**（443.8 s） | 深度许可检出、内置示例模型校验、2D 同轴建模求解、点/线/体积分与均匀度、`allowNewParams=true`、全 6 类导出（含 `samples` 与带 `unit` 列积分 CSV）、2 组扫描与续跑、实时异步取消 |
+| 扩展真实 COMSOL 集成测试（5 项串行） | `$env:COMSOL_AGENT_INTEGRATION_EXTENDED='1'; node --test --test-concurrency=1 test/integration.extended.test.mjs` | **已执行并通过** | **5/5 通过**（531.2 s） | 覆盖 3D 开槽波导 `hauto=5` 与 3D PNG 导出、较细 3D 网格 `hauto=4`（139.5k DOFs）、`comsolbatch` 批处理引擎、2×2 扫描增量续跑与真实超时、3D 焦耳热多物理场已有模型流程（`ec`+`ht`+`emh1`） |
+| 3D 更细网格边界探测（`hauto=3`） | `$env:COMSOL_AGENT_INTEGRATION_EXTENDED='1'; $env:COMSOL_AGENT_LARGE_MESH_HAUTO='3'; $env:COMSOL_AGENT_LARGE_HEAP='-Xmx4g'; node --test --test-name-pattern="extended 2/5" test/integration.extended.test.mjs` | **已执行并通过** | **1/1 通过**（75.0 s） | 3D WR-340 开槽波导 **41,432 单元 / 273,062 DOFs**，输出 `.mph` 18.1 MB，`-Xmx4g`；主机空闲内存降至 3.37 GB，已达本机安全实测上限 |
+| 独立示例脚本 | `node examples/run_demo.mjs --env-only` 与 `node examples/run_demo.mjs` | **已执行并通过** | **均退出码 0**（18 s / 125 s） | 只读校验并评估 `examples/coaxial_conical_gap_demo.mph`（`S11=-11.929 dB`、3 点 `|E|`），导出 3 个非空 CSV |
+| 历史脚本（`selftest.mjs` / `test_jobs.mjs` / `test_sweep_log.mjs`） | — | **本次未重跑** | 沿用下方 2026-10-19 历史记录 | 本次已去本机硬编码路径，其核心链路已在上述核心与扩展集成测试中覆盖 |
+
+### 本次扩展实测关键证据（2026-12-28）
+
+#### 1) 3D 电磁模型与三档网格规模/资源对比（`rectangular_slot_launcher`，偏置槽 C 基线）
+
+| 网格（`hauto`） | Java 堆 | 四面体单元 | 顶点数 | DOFs | 输出 `.mph` | 耗时 | `S11` (dB) | `S21` (dB) | 槽上方均值 `|E|` | 主机空闲内存（前 → 后） |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `hauto=5` | `-Xmx3g` | 11,796 | 2,433 | 79,302 | 7.11 MB | 47.0 s（建+解） | -15.587 | -1.321 | 741.94 V/m | 3.77 → 4.08 GB |
+| `hauto=4` | `-Xmx4g` | 20,930 | 4,197 | 139,522 | 10.68 MB | 28.6 s（建+解） | -15.696 | -1.301 | 734.36 V/m | 4.08 → 4.11 GB |
+| `hauto=3` | `-Xmx4g` | 41,432 | 7,975 | 273,062 | 18.11 MB | 74.9 s（建+解） | -15.643 | -1.315 | 737.80 V/m | 4.13 → 3.37 GB |
+
+- 3D 附加实测项（`hauto=5` 全链路耗时 114.0 s）：`comsol_validate_model` 识别 `spaceDimension=3`；3D 点插值 `[20, 29.59, 60/100/140]` 返回 `[678.60, 1091.09, 872.19] V/m`；3D 截线与表面均匀度评估通过；多端口 S 参数导出包含 `S11`/`S21` 并在 `skippedExpressions` 列出未激励的 `S12`/`S22`；3D PNG（`PlotGroup3D` + `title3d`）实测生成 46,382 bytes 非空图像；3D `samples` CSV 首行 `c0,c1,c2,...`。
+- **说明**：上述 3 档网格（最高 273k DOFs）属于中等 3D 规模，可验证网格加密趋势与 3D 链路，但**不等于** 50 万–500 万+ DOFs 的大网格/集群验证。
+
+#### 2) `comsolbatch` 批处理引擎（`engine="batch"`）
+
+- 对 `examples/coaxial_conical_gap_demo.mph` 执行 `comsol_run_model(engine="batch", params={freq:"2.42[GHz]"}, wait=true)`：耗时 17.0 s，退出码 `0`，输出 `.mph` 1,096,707 bytes，日志 130 行无乱码（`\uFFFD` 不存在），`categories: []`。
+
+#### 3) 2×2 参数扫描增量续跑（2 → 4 组）与真实超时
+
+- 先执行 2 组扫描（63.0 s，`2/2` 成功），再扩展为 2×2=4 组并传 `resumeJobId`：耗时 60.0 s，`reusedCount=2`（复用前 2 组输出路径，仅新算 2 组），最终 `4/4` 成功，`sweep_summary.csv` 含表头 + 4 条数据。
+- 对 3D 开槽模型求解设置 `timeoutSec=10`：准确触发 `status="timeout"`、`error.code="COMSOL_TIMEOUT"`，进程树被正常终止。
+
+#### 4) 3D 耦合多物理场已有模型流程（焦耳热：`ec` + `ht` + `emh1`）
+
+- 在本机合法 COMSOL 6.2 许可下，测试脚本临时调用官方 Java API 生成最小 3D 稳态焦耳热夹具模型（10×10×20 mm 电阻块，`ConductiveMedia` `ec` + `HeatTransfer` `ht` + `ElectromagneticHeating` `emh1` 耦合，`V0=0.05[V]`、`T0=293.15[K]`），再全程通过 `comsol-agent` 工具执行：
+  - `comsol_validate_model`：成功识别双物理场 `["ec","ht"]` 与多物理场耦合 `["emh1"]`；
+  - `comsol_set_parameters`：将 `V0` 改写为 `0.1[V]` 并回读验证一致；
+  - `comsol_run_model`：求解耦合稳态研究（13,418 DOFs，`solveMs=14,415 ms`）；
+  - `comsol_evaluate_results`：同时评估电场与温度场，`V_max = 0.1 V`、`J_avg = 500,000 A/m²`、`T_min = 293.15 K`、`T_max = 295.55 K`（1D 稳态焦耳热解析解为 `295.65 K`，粗网格下吻合）；
+  - `comsol_export_results`：导出 3D 温度场 PNG（70,881 bytes）、3D 中心线 CSV（`T`/`V`）与平均温度 CSV（带 `unit=K`）。
+- **边界声明**：该测试验证的是 `comsol-agent` 通用工具链对**已有稳态电-热多物理场 `.mph` 模型**的处理能力；插件仍**不提供**多物理场新建模板，也**未验证**等离子体、CFD/气体流动或瞬态强耦合模块。
+
+#### 5) 核心集成测试原始关键输出
+
+```text
+integration evidence: version=6.2.0.290 compat=verified
+integration evidence: S11(2.45GHz)=-3.556821666236149e-7
+integration evidence: pointNormE=2405.11,1847.43,1499.24
+integration evidence: sweep=2/2
+integration evidence: cancel=cancelled
+✔ real COMSOL: create, validate, evaluate, modify, run, export, sweep, resume and cancel (443787.4682ms)
+```
+
+### 当前仍未覆盖项（2026-12-28 核对，复现步骤见 [docs/TEST_PLAN.md](docs/TEST_PLAN.md)）
+
+| 未覆盖项 | 当前状态 | 原因与复现方案 |
+|---|---|---|
+| 大网格（50 万–500 万+ DOFs）与集群求解 | 未执行 | 本机 15.78 GB 总内存 / ~3.4–4.1 GB 空闲内存，已在 `hauto=3`（273k DOFs）止步；需在 32–128 GB 工作站按测试计划场景 A 执行 |
+| 长时间大批量扫描（20–100+ 组 / 过夜）与浮动许可稳定性 | 未执行 | 单机时间与浮动许可服务器条件不具备；按测试计划场景 B 执行 |
+| 等离子体（Plasma）、CFD 气体流动、瞬态多物理场 | 未执行 | 缺少实验物理参数及/或对应模块许可，且插件不提供此类建模模板；已有模型可按测试计划场景 C 验证 |
+| COMSOL `6.0` / `6.1` / `6.3` / `6.4+` 真实运行 | 未执行（仅离线兼容单测） | 本机仅安装 6.2.0.290；按测试计划场景 D 执行 |
+| Linux（`glnxa64`）与 macOS（`macarm64`/`maci64`）真实运行 | 未执行（仅离线布局单测） | 当前无对应操作系统合法 COMSOL 环境；按测试计划场景 E 执行（尤其需关注无头 Linux 的 PNG 导出） |
+| 全二端口激励 S 矩阵（`S12`/`S22`） | 未执行 | 3D 模板仅激励端口 1；需对双端口激励模型单独验证 |
+| MATLAB / LiveLink 调用 | 未执行 | 仅检测文件存在性，未实现接口，未验证 MATLAB/LiveLink 许可 |
+
+### 本次审计发现并修复的缺陷（15–23）
+
+15. **点插值与点样本导出坐标未转置（严重缺陷）**：`ComsolBridge.java` 的 `readCoords` 将 JSON 输入的 `N × D` 点数组直接传给需要 `D × N` 的 COMSOL `Interp.coord`，导致多点评估维数错乱或坐标颠倒。→ 已转置为 `D × N` 并校验维数与有限数值，本次 2D 与 3D 真实 COMSOL 测试均验证通过。
+16. **`comsol_set_parameters` 的 `allowNewParams=true` 未生效**：`doSetParams` 硬编码 `requireExisting=true`。→ 已读取 `job.path("allowNewParams")`，并在真实 COMSOL 集成测试中验证新增参数回读一致。
+17. **3D 模板默认网格尺寸与文档不一致**：`tools.js` 将省略的 `meshSize` 统一填为 `4`，覆盖了 3D 模板默认 `5` 的设定且未做整型范围校验。→ 已按模板区分默认值（2D=4、3D=5）并限制 `[1, 9]` 整数。
+18. **多版本 COMSOL 自动排序失效**：`versionScore` 仅取目录末段（恒为 `Multiphysics`），导致始终返回 `0`；且环境变量会被排序覆盖。→ 已向上解析父目录版本号并保持显式配置/环境变量最高优先级，同时输出结构化 `compatibility` 报告。
+19. **路径校验缺口（`jobId` / `resumeJobId` / `workingDir` / 输出后缀）**：`JobManager.get`、`resumeJobId` 未拦截 `../` 路径穿越；`comsol_validate_model` 的 `workingDir` 未检查 `allowedRoots`；输出 `.mph` 未强制后缀校验。→ 已统一由 `assertSafeJobId`、`assertInsideRoots`、`assertOutputMphPath` 和强化的 `assertSafeExportFilename` 拦截。
+20. **异步取消/超时与流式解码稳健性**：`startProcess` 取消时同步 settle 可能在 `taskkill` 结束前释放并发槽位；超时宽限定时器未清理；分块解码会切断多字节中文字符；`driver.active` 单字段在并发时会被覆盖。→ 改为行缓冲流式解码、清理所有定时器并等待短宽限退出、`activeHandles` 集合管理以及 `finally` 清理 `AbortSignal` 监听器。
+21. **结果评估、导出与批处理引擎边界问题**：`uniformity=true` 忽略表面/截线/积分作用域；S 参数负虚部输出 `+-`；`exportImage` 未校验 PNG 实际落盘非空；`exportIntegral` 缺 `unit` 列；`runComsolBatch` 未检查取消/非零退出码且未用 GBK 回退解码批处理日志。→ 均已补齐修复。
+22. **测试脚本硬编码本机路径**：`scripts/selftest.mjs`、`test_jobs.mjs`、`test_sweep_log.mjs` 与 `integration.test.mjs` 原含个人目录或固定盘符路径。→ 已改为自动探测 `COMSOL_HOME` 与临时/可配置工作区。
+23. **稳态实数场与多物理场耦合信息补全**：`ComsolBridge.java` 的 `modelSummary` 未列出 `m.multiphysics()` 耦合节点，且评估/导出直接假定 `getImag()`/`getImagData()` 非空。→ 已增加 `multiphysics[]` 摘要与实数场空虚部安全防护，并在 3D 焦耳热多物理场模型上实测通过。
+
+---
+
+## 历史验收记录（2026-10-19，Asia/Shanghai）
+
 测试日期：2026-10-19（Asia/Shanghai）  
 测试主机：Windows 10.0.26200 x64  
 COMSOL：`D:\COMSOL62\Multiphysics`，`COMSOL Multiphysics 6.2.0.290`  
 插件版本：`@local/comsol-agent@1.0.0`
 
-本报告只记录**实际执行**的测试。每项均标注“已执行并通过”“已执行但失败（预期失败路径）”或“尚未执行”。
-
-> 为保护隐私，报告中的本机用户名与本地项目目录已替换为占位符（`C:\Users\<user>`、`D:\comsol-agent`）；数值、job id、时间、文件大小与错误码均未改动。随仓库附带的原始自测/集成日志位于 [test-logs](test-logs/)。
+本节保留 2026-10-19 首次完整验收时的原始测试记录，数据未改动。
 
 ---
 
@@ -42,7 +139,7 @@ COMSOL：`D:\COMSOL62\Multiphysics`，`COMSOL Multiphysics 6.2.0.290`
 | API jar | `plugins\com.comsol.api_1.0.0.jar`，531,627 bytes |
 | 许可文件 | `license\license.dat` 存在；`licenseinfo.ini` 可解析，LicenseNumber 非空 |
 | 真实许可检出 | **成功**：Java API 创建模型并构建了一个 3D 几何（1 个域） |
-| MATLAB | 检测到 `D:\matlab\2025a\bin\matlab.exe`；**未验证许可** |
+| MATLAB | 检测到本机 `matlab.exe`（示例路径 `<MATLAB>\bin\matlab.exe`）；**未验证许可** |
 | LiveLink | `mli` 目录与 `com.comsol.mli_1.0.0.jar` 存在；`installed-unverified` |
 
 深度探针日志：`C:\Users\<user>\comsol-agent-workspace\.driver\environment-probe-1792380055306\log.txt`
@@ -487,7 +584,9 @@ job：`job-20261019-120456-007-0ork1b`
 
 ---
 
-## 8. 尚未执行 / 无法声称通过
+## 8. 尚未执行 / 无法声称通过（2026-10-19 历史基线记录）
+
+> 注：下表保留 2026-10-19 原始记录；截至 2026-12-28，3D 中等网格（最高 273k DOFs）、3D PNG、双端口 S11/S21 导出及 3D 焦耳热多物理场已有模型流程已在顶部新节补测，其余未覆盖项与可复现测试步骤请以顶部“当前仍未覆盖项”及 [docs/TEST_PLAN.md](docs/TEST_PLAN.md) 为准。
 
 | 项目 | 状态 | 原因 |
 |---|---|---|

@@ -4,27 +4,34 @@
 
 COMSOL Multiphysics 自动化插件，运行在 DeepSeek Harness 的主机进程中。通过 COMSOL 官方 Java API 完成模型校验、参数修改、求解、参数扫描、结果导出和日志诊断。
 
-详细操作见 [使用手册](docs/使用手册.md)，真实测试记录见 [TEST_REPORT.md](TEST_REPORT.md)。
+详细中文指南见 [使用手册](docs/使用手册.md)，英文参考见 [USER_GUIDE.en.md](docs/USER_GUIDE.en.md)，历史与最新实测记录见 [TEST_REPORT.md](TEST_REPORT.md)，大网格/长扫描/跨版本/跨平台补测方案见 [可复现测试计划](docs/TEST_PLAN.md)。
 
 ## 状态
 
-本机环境：Windows 10 x64，COMSOL 6.2.0.290，COMSOL 自带 Java 11。已完成：
+实测基线环境：Windows 10.0.26300 x64（15.78 GB 内存，测试时可用约 3.4–4.1 GB），COMSOL Multiphysics `6.2.0.290`（COMSOL 自带 Java 11），Node.js `>= 18`（本次实测 `v24.16.0`，零外部 npm 运行依赖）。已完成并实测通过：
 
-- 环境检测与真实许可检出
+- 环境检测、版本兼容性评估与真实许可检出
 - 2D 轴对称同轴圆锥模型建模、网格和频域求解
-- 3D 矩形波导开槽模型、TE10 端口和槽口场评估
-- S11、场量积分、最大值/平均值、截线插值
-- 4 组参数扫描
-- CSV、PNG 导出
-- 异步任务、取消、超时和日志诊断
+- 3D 矩形波导开槽模型（实测 `hauto=5/4/3`，79k–273k DOFs）、TE10 双端口 S11/S21、槽口场评估与 3D PNG 导出
+- 3D 稳态焦耳热多物理场已有模型工作流（`ec` + `ht` + `emh1` 校验、改参、求解、双场评估与导出）
+- S11、场量积分、最大值/平均值、2D/3D 点/截线插值与均匀度评估
+- 参数修改（含 `allowNewParams=true`）、`comsolbatch` 批处理引擎、2×2 参数扫描与增量续跑、汇总 CSV
+- CSV（S 参数、表格、点/线、含单位列的积分）与 2D/3D PNG 导出
+- 异步任务队列、取消、超时和日志诊断
 
-| 测试 | 结果 |
-|---|---|
-| 单元测试 | 9/9 |
-| 真实 COMSOL 集成测试 | 1/1（约 154 s） |
-| 13 步自测 | 13/13 |
+### 实测记录（区分本次与历史）
 
-示例模型的 S11 为 `-0.002612 + 0.253224j`，即 `0.2532`、`-11.93 dB`。这只是一个空气填充理想几何的数值结果，不代表结构已经优化。
+| 测试项 | 批次 | 结果 | 说明 |
+|---|---|---|---|
+| 单元测试 + 离线兼容测试（`node --test test/unit.test.mjs test/compatibility.test.mjs`） | **本次实测（2026-12-28）** | **23/23 通过**（18 单元 + 5 兼容，约 2.1 s） | 不需要 COMSOL 许可；兼容单测仅验证离线目录布局与版本分级逻辑，不代表其他 COMSOL 版本/系统已实测 |
+| 核心真实 COMSOL 集成测试（`test/integration.test.mjs`） | **本次实测（2026-12-28）** | **1/1 通过**（约 444 s） | 自动探测 COMSOL 6.2.0.290；涵盖深度许可探针、示例模型校验、2D 同轴建模求解、点/线/体积分与均匀度、`allowNewParams`、全类型导出、扫描续跑及异步取消 |
+| 扩展真实 COMSOL 集成测试（`test/integration.extended.test.mjs`） | **本次实测（2026-12-28）** | **5/5 通过**（约 531 s）+ `hauto=3` 探测通过（75 s） | 覆盖 3D 开槽 `hauto=5/4/3`（79k/140k/273k DOFs）与 3D PNG、`comsolbatch`、2×2 增量续跑与真实超时、3D 焦耳热多物理场已有模型流程 |
+| 独立示例脚本（`node examples/run_demo.mjs`） | **本次实测（2026-12-28）** | **通过**（约 125 s） | 只读使用 `examples/coaxial_conical_gap_demo.mph` 完成环境检测、校验、评估与 CSV 导出 |
+| 13 步全链路自测 / 3D 开槽 5 算例 / 失败路径专项 | 历史记录（2026-10-19） | 13/13 通过等 | 见 [TEST_REPORT.md](TEST_REPORT.md) 与 [test-logs/](test-logs/)，本次未重复全量重跑 |
+
+> 未覆盖项（50 万–500 万+ DOFs 大网格、20–100+ 组长扫描、Plasma/CFD/瞬态多物理场、COMSOL 6.0/6.1/6.3/6.4+ 及 Linux/macOS 真实运行）及对应复现步骤见 [docs/TEST_PLAN.md](docs/TEST_PLAN.md)。
+
+示例模型 `examples/coaxial_conical_gap_demo.mph` 的 S11 为 `-0.002612 + 0.253224j`，即 `0.2532`、`-11.93 dB`。这只是一个空气填充理想几何的数值结果，不代表结构已经优化。
 
 ## 工作方式
 
@@ -50,13 +57,17 @@ comsol-agent-workspace/
   .driver/    Java 桥接编译产物
 ```
 
-## 环境要求
+## 环境要求与版本兼容性
 
-- Windows 10/11 x64
-- COMSOL Multiphysics 6.2，安装目录下存在 `bin\win64\comsolbatch.exe`、`java\win64\jre\bin\java.exe`、`javac.exe`、`plugins\com.comsol.api_*.jar`
-- 可用的 COMSOL 许可
+| 组件 | 要求 / 状态 | 说明 |
+|---|---|---|
+| Node.js | `>= 18.0.0`（本次在 `v24.16.0` 验证） | 纯 ESM，零外部 npm 运行依赖 |
+| 操作系统 | Windows 10/11 x64（已实测） | Linux（`glnxa64`）与 macOS（`macarm64`/`maci64`）具备路径布局解析代码，但尚未在对应系统实测 |
+| COMSOL Multiphysics | `6.2`（已实测 `6.2.0.290`） | `6.0`/`6.1`/`6.3`+ 在环境检测中标记为 `compatible-unverified`；`< 6.0` 标记为 `unsupported-or-legacy` |
+| Java / API | COMSOL 自带 `java`、`javac` 与 `plugins\com.comsol.api_*.jar` | 如 `jre\bin\javac` 缺失，会按序回退检查 `jdk\bin\javac` 与 `JAVA_HOME` |
+| 许可 | 合法可用的本地或浮动 COMSOL 许可 | 插件不修改、不绕过许可；`comsol_check_environment(deep=true)` 通过真实创建极小模型验证检出 |
 
-MATLAB 和 LiveLink 只做安装检测，没有验证许可，也没有调用接口。
+MATLAB 和 LiveLink 只做安装文件存在性检测，不验证许可，也不调用接口。
 
 ## 安装
 
@@ -101,15 +112,23 @@ plugin_manager(action="set_plugin", target="include:comsol-agent", enabled=true)
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
-| `workspaceRoot` | `%USERPROFILE%\comsol-agent-workspace` | 输出根目录 |
-| `comsolHome` | 自动探测 | 指向 `...\Multiphysics` |
-| `allowedRoots` | 工作区 | 允许写出的额外目录 |
-| `maxConcurrentJobs` | `1` | 同时运行的 COMSOL 进程数 |
+| `workspaceRoot` | `%USERPROFILE%\comsol-agent-workspace`（或 `COMSOL_AGENT_WORKSPACE`） | 输出根目录 |
+| `comsolHome` | 自动探测 | 指向 `...\Multiphysics`（传入上层 `COMSOL62` 也会自动补全） |
+| `allowedRoots` | `[workspaceRoot]` | 允许写出的额外目录 |
+| `maxConcurrentJobs` | `1` | 同时运行的 COMSOL 进程数（正整数；建议保持 `1` 避免占用多席位） |
 | `maxSweepCombinations` | `12` | 未确认时允许的最大扫描组数 |
-| `defaultTimeoutSec` | `600` | 默认超时 |
-| `javaHeap` | `-Xmx2g` | COMSOL JVM 堆参数 |
+| `defaultTimeoutSec` | `600` | 默认超时（秒，最小 `10`） |
+| `sweepTimeoutSec` | `900` | 参数扫描默认单组超时参考值（秒，最小 `10`） |
+| `killGraceMs` | `5000` | 取消/超时后等待进程树退出的宽限时间（毫秒，最小 `1000`） |
+| `javaHeap` | `-Xmx2g` | COMSOL JVM 堆参数，必须满足 `-Xmx<数字><m|g>` 格式 |
 
-自动探测会检查 `COMSOL_HOME`、各盘根目录和 `Program Files` 下的 `COMSOL*` 目录，只有同时存在批处理程序和 `plugins` 才会采用。
+COMSOL 安装路径按以下优先级解析：
+
+1. 插件显式配置的 `config.comsolHome`（若路径无效，不会静默回退，而是在 `comsol_check_environment` 中明确告警）；
+2. 环境变量：`COMSOL_AGENT_COMSOL_HOME` → `COMSOL_HOME` → `COMSOL_ROOT`；
+3. 自动扫描各盘根目录（`C:`–`H:` 及系统盘）与 `Program Files` 下的 `COMSOL*` 目录，并按解析出的 COMSOL 版本号从高到低排序。
+
+候选目录只有同时存在对应平台的 `comsolbatch` 与 `plugins` 目录才会被采用。
 
 ## 工具
 
@@ -127,7 +146,7 @@ plugin_manager(action="set_plugin", target="include:comsol-agent", enabled=true)
 | `comsol_evaluate_results` | 全局量、积分、最大/最小/平均、点/线插值 |
 | `comsol_cancel_job` | 取消排队或运行中的任务 |
 
-参数和返回值见 [使用手册第 8 节](docs/使用手册.md)。
+参数和返回值见 [使用手册第 8 节](docs/使用手册.md) 与英文参考 [USER_GUIDE.en.md](docs/USER_GUIDE.en.md)。
 
 ## 快速示例
 
@@ -217,10 +236,17 @@ comsol-agent/
   locale/
   lib/
   java/ComsolBridge.java
-  docs/使用手册.md
+  docs/
+    使用手册.md
+    USER_GUIDE.en.md
+    TEST_PLAN.md
+    宽幅微波等离子体源设计.md
   test/
   scripts/
   examples/
+    run_demo.mjs
+    coaxial_conical_gap_demo.mph
+    ...
   test-logs/
   README.md
   README.en.md
@@ -228,24 +254,39 @@ comsol-agent/
   LICENSE
 ```
 
-## 测试
+## 测试与独立示例
 
 ```powershell
-cd D:\comsol-agent
+cd path\to\comsol-agent
 
-# 单元测试，不需要 COMSOL
-node --test test/unit.test.mjs
+# 单元测试与离线兼容测试，不需要 COMSOL 许可
+node --test test/unit.test.mjs test/compatibility.test.mjs
 
-# 真实 COMSOL 集成测试，需要许可
+# 独立示例：仅检查环境与版本兼容性（不检出许可）
+node examples/run_demo.mjs --env-only
+
+# 独立示例：只读使用 examples/coaxial_conical_gap_demo.mph 做校验、评估与导出
+node examples/run_demo.mjs
+
+# 核心真实 COMSOL 集成测试（需要合法 COMSOL 环境与可用许可，自动探测 COMSOL_HOME）
 $env:COMSOL_AGENT_INTEGRATION = '1'
 node --test test/integration.test.mjs
 Remove-Item Env:COMSOL_AGENT_INTEGRATION
 
-# 13 步自测
+# 扩展真实 COMSOL 集成测试（3D、较细网格、comsolbatch、2×2 增量续跑、3D 焦耳热多物理场）
+$env:COMSOL_AGENT_INTEGRATION_EXTENDED = '1'
+node --test --test-concurrency=1 test/integration.extended.test.mjs
+Remove-Item Env:COMSOL_AGENT_INTEGRATION_EXTENDED
+
+# 其他专项脚本（均支持 COMSOL_HOME 与 COMSOL_AGENT_TEST_WORKSPACE 环境变量）
 node scripts/selftest.mjs
+node scripts/test_jobs.mjs
+node scripts/test_sweep_log.mjs
 ```
 
-日志在 `test-logs/`，完整记录和失败路径测试见 [TEST_REPORT.md](TEST_REPORT.md)。
+> 注：如果 Windows PowerShell 启用了脚本执行策略限制 `npm.ps1`，可直接运行上述 `node` 命令或使用 `npm.cmd`。
+
+历史日志位于 `test-logs/`，完整历史记录、本次实测证据与未覆盖项见 [TEST_REPORT.md](TEST_REPORT.md) 和 [docs/TEST_PLAN.md](docs/TEST_PLAN.md)。
 
 ## 限制
 

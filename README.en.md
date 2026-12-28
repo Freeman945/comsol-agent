@@ -4,27 +4,34 @@ English | [简体中文](README.md)
 
 COMSOL Multiphysics automation for DeepSeek Harness. The plugin runs inside the Harness host process and drives a local COMSOL installation through the official Java API. It covers environment checks, model validation, parameter edits, solves, parameter sweeps, result export and log diagnosis.
 
-The Chinese user guide is in [docs/使用手册.md](docs/使用手册.md). Test records are in [TEST_REPORT.md](TEST_REPORT.md).
+The English user & tool guide is in [docs/USER_GUIDE.en.md](docs/USER_GUIDE.en.md), and the full Chinese manual is in [docs/使用手册.md](docs/使用手册.md). Historical and current test records are in [TEST_REPORT.md](TEST_REPORT.md), and the reproducible test plan for uncovered environments/workloads is in [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
 
 ## Status
 
-Tested on Windows 10 x64 with COMSOL 6.2.0.290 and the Java 11 runtime bundled with COMSOL. The following have been run end to end:
+Verified baseline: Windows 10.0.26300 x64 (15.78 GB RAM, ~3.4–4.1 GB free during tests), COMSOL Multiphysics `6.2.0.290` (COMSOL-bundled Java 11), Node.js `>= 18` (tested on `v24.16.0`, zero external npm runtime dependencies). End-to-end verified capabilities:
 
-- environment detection and a real license checkout
-- 2D axisymmetric coaxial-conical model creation, meshing and frequency-domain solve
-- 3D rectangular-waveguide slot model with TE10 ports and slot-field evaluation
-- S11, field integrals, max/average and line interpolation
-- a 4-case parameter sweep
-- CSV and PNG export
-- asynchronous jobs, cancellation, timeouts and log diagnosis
+- environment detection, version compatibility reporting, and real license checkout
+- 2D axisymmetric coaxial-conical model creation, meshing, and frequency-domain solve
+- 3D rectangular-waveguide slot model (`hauto=5/4/3`, 79k–273k DOFs), TE10 two-port S11/S21, slot-field evaluation, and 3D PNG export
+- 3D steady-state coupled multiphysics existing-model workflow (Joule Heating `ec` + `ht` + `emh1`: validate, edit, solve, dual-field evaluate, export)
+- S11, field integrals, max/min/average, 2D/3D point/line interpolation, and uniformity metrics
+- parameter editing (including `allowNewParams=true`), `comsolbatch` engine, 2×2 parameter sweeps, incremental resume, and summary CSV
+- CSV (S-parameters, tables, points/lines, integrals with units) and 2D/3D PNG export
+- asynchronous job queue, cancellation, timeouts, and heuristic log diagnosis
 
-| Test | Result |
-|---|---|
-| Unit tests | 9/9 |
-| Real COMSOL integration test | 1/1 (about 154 s) |
-| 13-step self-test | 13/13 |
+### Test Results (Current vs. Historical)
 
-The example model gives `S11 = -0.002612 + 0.253224j`, or `0.2532` and `-11.93 dB`. That is a numerical result for an ideal air-filled geometry, not evidence that the structure has been optimized.
+| Test | Run | Result | Notes |
+|---|---|---|---|
+| Unit + offline compatibility tests (`test/unit.test.mjs`, `test/compatibility.test.mjs`) | **Current run (2026-12-28)** | **23/23 passed** (18 unit + 5 compat, ~2.1 s) | No COMSOL license required; offline compatibility fixtures test layout/version logic only and do **not** verify non-6.2 COMSOL or Linux/macOS runtimes |
+| Core real COMSOL integration test (`test/integration.test.mjs`) | **Current run (2026-12-28)** | **1/1 passed** (~444 s) | Auto-detected COMSOL 6.2.0.290; deep license probe, bundled demo validation, 2D create/solve, point/line/volume eval + uniformity, `allowNewParams`, all export types, sweep + resume, and live async cancel |
+| Extended real COMSOL integration suite (`test/integration.extended.test.mjs`) | **Current run (2026-12-28)** | **5/5 passed** (~531 s) + `hauto=3` probe passed (75 s) | 3D slot `hauto=5/4/3` (79k/140k/273k DOFs) & 3D PNG, `comsolbatch`, 2×2 incremental resume & real timeout, and 3D Joule Heating multiphysics existing-model workflow |
+| Standalone demo (`node examples/run_demo.mjs`) | **Current run (2026-12-28)** | **Passed** (~125 s) | Read-only check, evaluation, and CSV export on `examples/coaxial_conical_gap_demo.mph` |
+| 13-step self-test / 3D slot 5-case run / failure-path suite | Historical (2026-10-19) | 13/13 passed, etc. | Recorded in [TEST_REPORT.md](TEST_REPORT.md) and [test-logs/](test-logs/); not re-run in full in this cycle |
+
+> Uncovered scenarios (500k–5M+ DOF large meshes, 20–100+ combo multi-hour sweeps, Plasma/CFD/transient multiphysics, COMSOL 6.0/6.1/6.3/6.4+ real runs, and Linux/macOS real runs) and reproducible instructions are documented in [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
+
+The bundled example model `examples/coaxial_conical_gap_demo.mph` gives `S11 = -0.002612 + 0.253224j`, or `0.2532` and `-11.93 dB`. That is a numerical result for an ideal air-filled geometry, not evidence that the structure has been optimized.
 
 ## How it works
 
@@ -50,11 +57,15 @@ comsol-agent-workspace/
   .driver/    compiled Java bridge classes
 ```
 
-## Requirements
+## Requirements & Version Compatibility
 
-- Windows 10/11 x64
-- COMSOL Multiphysics 6.2, with `bin\win64\comsolbatch.exe`, `java\win64\jre\bin\java.exe`, `javac.exe` and `plugins\com.comsol.api_*.jar`
-- A working COMSOL license
+| Component | Requirement / Status | Notes |
+|---|---|---|
+| Node.js | `>= 18.0.0` (verified on `v24.16.0`) | Pure ESM, zero external npm runtime dependencies |
+| OS / Arch | Windows 10/11 x64 (verified) | Linux (`glnxa64`) and macOS (`macarm64`/`maci64`) path layouts are supported in code as experimental/unverified |
+| COMSOL Multiphysics | `6.2` (verified on `6.2.0.290`) | Other `6.x` versions are reported as `compatible-unverified`; `< 6.0` as `unsupported-or-legacy` |
+| Java / API | Bundled `java`, `javac`, and `plugins\com.comsol.api_*.jar` | Falls back to `jdk\bin\javac` and `JAVA_HOME` if `jre\bin\javac` is absent |
+| License | Legitimate local or floating COMSOL license | Never modified or bypassed; verified via `comsol_check_environment(deep=true)` |
 
 MATLAB and LiveLink are only checked for installed files. Their licenses and APIs are not verified or used.
 
@@ -101,15 +112,23 @@ Configuration lives in the bundle row's `config` field. Every key is optional.
 
 | Key | Default | Description |
 |---|---|---|
-| `workspaceRoot` | `%USERPROFILE%\comsol-agent-workspace` | Output root |
-| `comsolHome` | auto-detected | Path to the `Multiphysics` directory |
-| `allowedRoots` | workspace | Extra directories that outputs may use |
-| `maxConcurrentJobs` | `1` | Number of COMSOL processes allowed at once |
+| `workspaceRoot` | `%USERPROFILE%\comsol-agent-workspace` (or `COMSOL_AGENT_WORKSPACE`) | Output root |
+| `comsolHome` | auto-detected | Path to the `Multiphysics` directory (parent `COMSOL62` also normalized) |
+| `allowedRoots` | `[workspaceRoot]` | Extra directories that outputs may use |
+| `maxConcurrentJobs` | `1` | Number of COMSOL processes allowed at once (positive integer) |
 | `maxSweepCombinations` | `12` | Maximum sweep size without explicit confirmation |
-| `defaultTimeoutSec` | `600` | Default timeout |
-| `javaHeap` | `-Xmx2g` | COMSOL JVM heap setting |
+| `defaultTimeoutSec` | `600` | Default timeout in seconds (minimum `10`) |
+| `sweepTimeoutSec` | `900` | Default sweep timeout reference in seconds (minimum `10`) |
+| `killGraceMs` | `5000` | Process-tree termination grace period in ms (minimum `1000`) |
+| `javaHeap` | `-Xmx2g` | COMSOL JVM heap setting; must match `-Xmx<number><m|g>` |
 
-Auto-detection checks `COMSOL_HOME`, drive roots and `COMSOL*` directories under `Program Files`. A path is accepted only when both the batch executable and `plugins` exist.
+COMSOL home resolution order:
+
+1. Explicit `config.comsolHome` (if invalid, does not silently fall back; `comsol_check_environment` reports a warning).
+2. Environment variables: `COMSOL_AGENT_COMSOL_HOME` → `COMSOL_HOME` → `COMSOL_ROOT`.
+3. Filesystem auto-detection across drive roots (`C:`–`H:` + `SystemDrive`) and `Program Files` for `COMSOL*`, ranked by parsed version descending.
+
+A path is accepted only when both the platform's `comsolbatch` executable and `plugins` directory exist.
 
 ## Tools
 
@@ -127,7 +146,7 @@ Auto-detection checks `COMSOL_HOME`, drive roots and `COMSOL*` directories under
 | `comsol_evaluate_results` | Global values, integrals, min/max/avg and point/line data |
 | `comsol_cancel_job` | Cancel a queued or running job |
 
-Arguments and return fields are documented in the [Chinese user guide, section 8](docs/使用手册.md).
+Arguments, return fields, and error codes are documented in the [English user guide](docs/USER_GUIDE.en.md) and the [Chinese manual, section 8](docs/使用手册.md).
 
 ## Quick example
 
@@ -217,10 +236,17 @@ comsol-agent/
   locale/
   lib/
   java/ComsolBridge.java
-  docs/使用手册.md
+  docs/
+    使用手册.md
+    USER_GUIDE.en.md
+    TEST_PLAN.md
+    宽幅微波等离子体源设计.md
   test/
   scripts/
   examples/
+    run_demo.mjs
+    coaxial_conical_gap_demo.mph
+    ...
   test-logs/
   README.md
   README.en.md
@@ -228,24 +254,39 @@ comsol-agent/
   LICENSE
 ```
 
-## Tests
+## Tests & Standalone Demo
 
 ```powershell
-cd D:\comsol-agent
+cd path\to\comsol-agent
 
-# Unit tests, no COMSOL license needed
-node --test test/unit.test.mjs
+# Unit and offline compatibility tests, no COMSOL license needed
+node --test test/unit.test.mjs test/compatibility.test.mjs
 
-# Real COMSOL integration test, license required
+# Standalone demo: environment & compatibility check only (no license checkout)
+node examples/run_demo.mjs --env-only
+
+# Standalone demo: validate, evaluate, and export from examples/coaxial_conical_gap_demo.mph
+node examples/run_demo.mjs
+
+# Core real COMSOL integration test (legitimate COMSOL + license required; auto-detects COMSOL_HOME)
 $env:COMSOL_AGENT_INTEGRATION = '1'
 node --test test/integration.test.mjs
 Remove-Item Env:COMSOL_AGENT_INTEGRATION
 
-# 13-step self-test
+# Extended real COMSOL integration tests (3D, finer mesh, comsolbatch, 2x2 incremental resume, 3D Joule multiphysics)
+$env:COMSOL_AGENT_INTEGRATION_EXTENDED = '1'
+node --test --test-concurrency=1 test/integration.extended.test.mjs
+Remove-Item Env:COMSOL_AGENT_INTEGRATION_EXTENDED
+
+# Additional scripts (support COMSOL_HOME and COMSOL_AGENT_TEST_WORKSPACE env vars)
 node scripts/selftest.mjs
+node scripts/test_jobs.mjs
+node scripts/test_sweep_log.mjs
 ```
 
-Logs are in `test-logs/`. Full results and failure-path tests are in [TEST_REPORT.md](TEST_REPORT.md).
+> Note: On Windows PowerShell where execution policies block `npm.ps1`, run the `node` commands directly or invoke `npm.cmd`.
+
+Historical logs are in `test-logs/`. Historical and current test records are documented in [TEST_REPORT.md](TEST_REPORT.md), and uncovered workloads/platforms are detailed in [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
 
 ## Limitations
 
